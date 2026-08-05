@@ -598,8 +598,20 @@ startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
   gtk_widget_set_hexpand(data.stress_select, TRUE);
   gtk_grid_attach(GTK_GRID(grid), data.stress_select, 1, 7, 1, 1);
 
-  if (populate_device_combo(&data, device) != 0 ||
-      open_selected_device(&data) != 0) {
+  if (populate_device_combo(&data, device) != 0) {
+    show_startup_warning(GTK_WINDOW(dialog),
+                         _("No usable video capture device was found."));
+    gtk_widget_destroy(dialog);
+    clear_probe_device(&data);
+    for (int i = 0; i < data.device_count; ++i)
+      free(data.device_paths[i]);
+    free(data.device_paths);
+    return STARTUP_MODE_QUIT;
+  }
+
+  if (open_selected_device(&data) != 0) {
+    show_startup_warning(GTK_WINDOW(dialog),
+                         _("Could not open the selected video capture device."));
     gtk_widget_destroy(dialog);
     clear_probe_device(&data);
     for (int i = 0; i < data.device_count; ++i)

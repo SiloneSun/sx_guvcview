@@ -229,6 +229,8 @@ A Seevision UVC gadget may expose multiple `/dev/video*` nodes. For example:
 
 The startup dialog filters metadata-only nodes and lists only usable capture nodes.
 
+If no usable capture node is found, the application shows a warning and exits instead of entering the preview workflow.
+
 If manual command-line debugging is needed, direct V4L2 access can be forced explicitly:
 
 ```sh
