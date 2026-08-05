@@ -775,7 +775,8 @@ void gui_gtk3_update_controls_state() {
 
     /*update flags (enable disable)*/
     if ((current->control.flags & V4L2_CTRL_FLAG_GRABBED) ||
-        (current->control.flags & V4L2_CTRL_FLAG_DISABLED)) {
+        (current->control.flags & V4L2_CTRL_FLAG_DISABLED) ||
+        gui_gtk3_get_stress_controls_locked()) {
       if (cur_widget->label)
         gtk_widget_set_sensitive(cur_widget->label, FALSE);
       if (cur_widget->widget)

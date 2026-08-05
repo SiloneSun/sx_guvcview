@@ -64,6 +64,10 @@ static uint64_t my_video_begin_time = 0; /*first video frame ts*/
 
 static int restart = 0; /*restart flag*/
 
+static pthread_mutex_t stress_counter_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t stress_frame_counter = 0;
+static int stress_counter_enabled = 0;
+
 static char render_caption[30]; /*render window caption*/
 
 static uint32_t my_render_mask = REND_FX_YUV_NOFILT; /*render fx filter mask*/
@@ -324,6 +328,28 @@ void set_soft_focus(int value) {
  * returns: none
  */
 void request_format_update() { restart = 1; }
+
+void stress_preview_counter_enable(int value) {
+  pthread_mutex_lock(&stress_counter_mtx);
+  stress_counter_enabled = value ? 1 : 0;
+  if (!stress_counter_enabled)
+    stress_frame_counter = 0;
+  pthread_mutex_unlock(&stress_counter_mtx);
+}
+
+void stress_preview_counter_reset() {
+  pthread_mutex_lock(&stress_counter_mtx);
+  stress_frame_counter = 0;
+  pthread_mutex_unlock(&stress_counter_mtx);
+}
+
+uint64_t stress_preview_counter_get_and_reset() {
+  pthread_mutex_lock(&stress_counter_mtx);
+  uint64_t value = stress_frame_counter;
+  stress_frame_counter = 0;
+  pthread_mutex_unlock(&stress_counter_mtx);
+  return value;
+}
 
 /*
  * quit callback
@@ -1044,6 +1070,11 @@ void *capture_loop(void *data) {
     /*get the frame from v4l2 core*/
     frame = v4l2core_get_decoded_frame(my_vd);
     if (frame != NULL) {
+      pthread_mutex_lock(&stress_counter_mtx);
+      if (stress_counter_enabled)
+        stress_frame_counter++;
+      pthread_mutex_unlock(&stress_counter_mtx);
+
       /*run software autofocus (must be called after frame was grabbed and
        * decoded)*/
       if (do_soft_autofocus || do_soft_focus)
@@ -1179,6 +1210,9 @@ void *capture_loop(void *data) {
 
       /*we are done with the frame buffer release it*/
       v4l2core_release_frame(my_vd, frame);
+    } else {
+      struct timespec req = {.tv_sec = 0, .tv_nsec = 30000000};
+      nanosleep(&req, NULL);
     }
   }
 

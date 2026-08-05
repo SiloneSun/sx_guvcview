@@ -22,12 +22,15 @@
 #include <errno.h>
 #include <locale.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -39,6 +42,10 @@
 #include "gviewv4l2core.h"
 #include "options.h"
 #include "video_capture.h"
+#if ENABLE_GTK3
+#include "gui_gtk3.h"
+#include "gui_gtk3_startup.h"
+#endif
 
 int debug_level = 0;
 
@@ -46,6 +53,394 @@ static __THREAD_TYPE capture_thread;
 
 __MUTEX_TYPE capture_mutex = __STATIC_MUTEX_INIT;
 __COND_TYPE capture_cond;
+
+static void trim_ascii(char *text) {
+  char *start = text;
+  while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+    start++;
+
+  if (start != text)
+    memmove(text, start, strlen(start) + 1);
+
+  char *end = text + strlen(text);
+  while (end > text &&
+         (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' ||
+          end[-1] == '\n')) {
+    *--end = '\0';
+  }
+}
+
+static int parse_bool_value(const char *value) {
+  return strcasecmp(value, "1") == 0 || strcasecmp(value, "true") == 0 ||
+         strcasecmp(value, "yes") == 0 || strcasecmp(value, "on") == 0;
+}
+
+static void apply_startup_policy(options_t *my_options, config_t *my_config) {
+  const char *policy_files[] = {
+      PACKAGE_SYSCONF_DIR "/sx_guvcview_startup.conf",
+      "./sx_guvcview_startup.conf",
+      "./install_sx/etc/sx_guvcview_startup.conf",
+      "../etc/sx_guvcview_startup.conf",
+  };
+
+  FILE *fp = NULL;
+  for (size_t i = 0; i < sizeof(policy_files) / sizeof(policy_files[0]); ++i) {
+    fp = fopen(policy_files[i], "r");
+    if (fp)
+      break;
+  }
+
+  if (!fp)
+    return;
+
+  char line[160];
+  while (fgets(line, sizeof(line), fp)) {
+    trim_ascii(line);
+    if (line[0] == '\0' || line[0] == '#')
+      continue;
+
+    char *eq = strchr(line, '=');
+    if (!eq)
+      continue;
+
+    *eq = '\0';
+    char *key = line;
+    char *value = eq + 1;
+    trim_ascii(key);
+    trim_ascii(value);
+
+    if (strcmp(key, "force_gui") == 0) {
+      strncpy(my_config->gui, value, sizeof(my_config->gui) - 1);
+      my_config->gui[sizeof(my_config->gui) - 1] = '\0';
+    } else if (strcmp(key, "force_disable_libv4l2") == 0) {
+      my_options->disable_libv4l2 = parse_bool_value(value);
+    }
+  }
+
+  fclose(fp);
+}
+
+static void sleep_ms(int milliseconds) {
+  struct timespec req = {.tv_sec = milliseconds / 1000,
+                         .tv_nsec = (milliseconds % 1000) * 1000000L};
+  while (nanosleep(&req, &req) < 0 && errno == EINTR) {
+  }
+}
+
+static volatile sig_atomic_t stress_preview_stop_requested = 0;
+
+static int stress_preview_wait_ms(int milliseconds) {
+  const int step_ms = 100;
+  int waited_ms = 0;
+
+  while (waited_ms < milliseconds) {
+    if (stress_preview_stop_requested)
+      return -1;
+
+    int current_step = milliseconds - waited_ms;
+    if (current_step > step_ms)
+      current_step = step_ms;
+
+    sleep_ms(current_step);
+    waited_ms += current_step;
+  }
+
+  return stress_preview_stop_requested ? -1 : 0;
+}
+
+typedef struct _stress_preview_control_t {
+  v4l2_dev_t *vd;
+  const char *device;
+  const startup_stress_case_t *cases;
+  int case_count;
+  int rounds;
+  int open_ms;
+  int close_ms;
+} stress_preview_control_t;
+
+static void apply_first_case_to_device(v4l2_dev_t *vd, config_t *my_config,
+                                       const startup_stress_case_t *cases,
+                                       int case_count) {
+  v4l2_stream_formats_t *formats = v4l2core_get_formats_list(vd);
+
+  if (!cases || case_count <= 0)
+    return;
+
+  int format_index = cases[0].format_index;
+  int res_index = cases[0].resolution_index;
+  v4l2_stream_cap_t *cap = &formats[format_index].list_stream_cap[res_index];
+
+  v4l2core_prepare_new_format(vd, formats[format_index].format);
+  v4l2core_prepare_new_resolution(vd, cap->width, cap->height);
+  if (cap->numb_frates > 0)
+    v4l2core_define_fps(vd, cap->framerate_num[0], cap->framerate_denom[0]);
+  my_config->format = formats[format_index].format;
+  my_config->width = cap->width;
+  my_config->height = cap->height;
+  if (cap->numb_frates > 0) {
+    my_config->fps_num = cap->framerate_num[0];
+    my_config->fps_denom = cap->framerate_denom[0];
+  }
+}
+
+static void configure_case_to_device(v4l2_dev_t *vd, config_t *my_config,
+                                     int format_index, int res_index) {
+  v4l2_stream_formats_t *format =
+      &v4l2core_get_formats_list(vd)[format_index];
+  v4l2_stream_cap_t *cap = &format->list_stream_cap[res_index];
+  v4l2core_prepare_new_format(vd, format->format);
+  v4l2core_prepare_new_resolution(vd, cap->width, cap->height);
+  if (cap->numb_frates > 0)
+    v4l2core_define_fps(vd, cap->framerate_num[0], cap->framerate_denom[0]);
+  my_config->format = format->format;
+  my_config->width = cap->width;
+  my_config->height = cap->height;
+  if (cap->numb_frates > 0) {
+    my_config->fps_num = cap->framerate_num[0];
+    my_config->fps_denom = cap->framerate_denom[0];
+  }
+}
+
+static void *stress_preview_controller_loop(void *arg) {
+  stress_preview_control_t *ctx = (stress_preview_control_t *)arg;
+  v4l2_dev_t *vd = ctx->vd;
+  const char *home = getenv("HOME");
+  char *result_file =
+      smart_cat(home && home[0] ? home : ".", '/', "uvc_stress_test_result.txt");
+  if (!result_file) {
+    quit_callback(NULL);
+    return NULL;
+  }
+
+  FILE *fp = fopen(result_file, "w");
+  if (!fp) {
+    fprintf(stderr, "GUVCVIEW: could not open stress result file %s: %s\n",
+            result_file, strerror(errno));
+    free(result_file);
+    quit_callback(NULL);
+    return NULL;
+  }
+
+  const int number_formats = v4l2core_get_number_formats(vd);
+  v4l2_stream_formats_t *formats = v4l2core_get_formats_list(vd);
+  (void)number_formats;
+  int cases_per_round = ctx->case_count;
+
+  fprintf(fp, "# Seevision UVC stress test result\n");
+  fprintf(fp, "# mode=active\n");
+  fprintf(fp, "# device=%s\n", ctx->device);
+  fprintf(fp, "# rounds=%d\n", ctx->rounds);
+  fprintf(fp, "# cases_per_round=%d\n", cases_per_round);
+  fprintf(fp, "# total_cases=%d\n", cases_per_round * ctx->rounds);
+  fprintf(fp, "# open_seconds=%d\n", ctx->open_ms / 1000);
+  fprintf(fp, "# close_seconds=%d\n", ctx->close_ms / 1000);
+  fprintf(fp, "# result file=%s\n", result_file);
+  fprintf(fp, "\n");
+  fprintf(fp, "round,case,format,width,height,result,frames,detail\n");
+
+  stress_preview_counter_enable(1);
+
+  for (int round = 1; round <= ctx->rounds; ++round) {
+    for (int case_index = 1; case_index <= ctx->case_count; ++case_index) {
+      int format_index = ctx->cases[case_index - 1].format_index;
+      int res_index = ctx->cases[case_index - 1].resolution_index;
+      v4l2_stream_formats_t *format = &formats[format_index];
+      v4l2_stream_cap_t *cap = &format->list_stream_cap[res_index];
+
+      if (stress_preview_stop_requested)
+        goto stress_done;
+
+      if (!(round == 1 && case_index == 1)) {
+        configure_case_to_device(vd, config_get(), format_index, res_index);
+        gui_gtk3_sync_video_controls_from_device();
+        request_format_update();
+      } else {
+        gui_gtk3_sync_video_controls_from_device();
+      }
+
+      stress_preview_counter_reset();
+      int open_interrupted = stress_preview_wait_ms(ctx->open_ms);
+      uint64_t frames = stress_preview_counter_get_and_reset();
+
+      int stop_ret = v4l2core_request_stop_stream(vd);
+      if (open_interrupted) {
+        fprintf(fp, "%d,%d,%s,%d,%d,interrupted,%llu,interrupted_open\n",
+                round, case_index, format->fourcc, cap->width, cap->height,
+                (unsigned long long)frames);
+        fflush(fp);
+        goto stress_done;
+      }
+
+      int close_interrupted = stress_preview_wait_ms(ctx->close_ms);
+      if (close_interrupted) {
+        fprintf(fp, "%d,%d,%s,%d,%d,interrupted,%llu,interrupted_close\n",
+                round, case_index, format->fourcc, cap->width, cap->height,
+                (unsigned long long)frames);
+        fflush(fp);
+        goto stress_done;
+      }
+
+      fprintf(fp, "%d,%d,%s,%d,%d,%s,%llu,%s\n", round, case_index,
+              format->fourcc, cap->width, cap->height,
+              (stop_ret == 0 && frames > 0) ? "success" : "fail",
+              (unsigned long long)frames,
+              (stop_ret == 0) ? "preview" : "stop_failed");
+      fflush(fp);
+    }
+  }
+
+stress_done:
+  stress_preview_counter_enable(0);
+
+  int write_error = fflush(fp);
+  if (fsync(fileno(fp)))
+    write_error = -1;
+  if (fclose(fp))
+    write_error = -1;
+
+  if (write_error) {
+    fprintf(stderr, "GUVCVIEW: error writing stress result file %s: %s\n",
+            result_file, strerror(errno));
+    free(result_file);
+    quit_callback(NULL);
+    return NULL;
+  }
+
+  printf("GUVCVIEW: stress test result saved to %s\n", result_file);
+  free(result_file);
+  quit_callback(NULL);
+  return NULL;
+}
+
+static int write_stress_plan(v4l2_dev_t *vd, const char *device,
+                             int stress_count,
+                             const startup_stress_case_t *stress_cases,
+                             int stress_case_count) {
+  const char *home = getenv("HOME");
+  char *result_file =
+      smart_cat(home && home[0] ? home : ".", '/', "uvc_stress_test_result.txt");
+  if (!result_file)
+    return -1;
+
+  FILE *fp = fopen(result_file, "w");
+  if (!fp) {
+    fprintf(stderr, "GUVCVIEW: could not open stress result file %s: %s\n",
+            result_file, strerror(errno));
+    free(result_file);
+    return -1;
+  }
+
+  const int number_formats = v4l2core_get_number_formats(vd);
+  v4l2_stream_formats_t *formats = v4l2core_get_formats_list(vd);
+  (void)number_formats;
+  int cases_per_round = stress_case_count;
+
+  fprintf(fp, "# Seevision UVC stress test result\n");
+  fprintf(fp, "# mode=dry_run\n");
+  fprintf(fp, "# device=%s\n", device);
+  fprintf(fp, "# rounds=%d\n", stress_count);
+  fprintf(fp, "# cases_per_round=%d\n", cases_per_round);
+  fprintf(fp, "# total_cases=%d\n", cases_per_round * stress_count);
+  fprintf(fp, "# result file=%s\n", result_file);
+  fprintf(fp, "\n");
+  fprintf(fp, "round,case,format,width,height,result,frames,detail\n");
+
+  for (int round = 1; round <= stress_count; ++round) {
+    for (int case_index = 1; case_index <= stress_case_count; ++case_index) {
+      int format_index = stress_cases[case_index - 1].format_index;
+      int res_index = stress_cases[case_index - 1].resolution_index;
+      v4l2_stream_formats_t *format = &formats[format_index];
+      v4l2_stream_cap_t *cap = &format->list_stream_cap[res_index];
+      fprintf(fp, "%d,%d,%s,%d,%d,not_run,0,dry_run_only\n", round,
+              case_index, format->fourcc, cap->width, cap->height);
+    }
+  }
+
+  int write_error = fflush(fp);
+  if (fsync(fileno(fp)))
+    write_error = -1;
+  if (fclose(fp))
+    write_error = -1;
+
+  if (write_error) {
+    fprintf(stderr, "GUVCVIEW: error writing stress result file %s: %s\n",
+            result_file, strerror(errno));
+    free(result_file);
+    return -1;
+  }
+
+  printf("GUVCVIEW: stress test dry-run result saved to %s\n", result_file);
+  free(result_file);
+  return 0;
+}
+
+static int start_video_capture_thread(options_t *my_options,
+                                      config_t *my_config, v4l2_dev_t *vd) {
+  /*
+   * prepare format:
+   *   doing this inside the capture thread may create a race
+   *   condition with gui_attach, as it requires the current
+   *   format to be set
+   */
+  v4l2core_prepare_new_format(vd, my_config->format);
+  /*prepare resolution*/
+  v4l2core_prepare_new_resolution(vd, my_config->width, my_config->height);
+  /*try to set the video stream format on the device*/
+  int ret = v4l2core_update_current_format(vd);
+
+  if (ret != E_OK) {
+    fprintf(stderr, "GUCVIEW: could not set the defined stream format\n");
+    fprintf(stderr, "GUCVIEW: trying first listed stream format\n");
+
+    v4l2core_prepare_valid_format(vd);
+    v4l2core_prepare_valid_resolution(vd);
+    ret = v4l2core_update_current_format(vd);
+
+    if (ret != E_OK) {
+      fprintf(stderr,
+              "GUCVIEW: also could not set the first listed stream format\n");
+      fprintf(stderr, "GUVCVIEW: Video capture failed\n");
+
+      gui_error("Guvcview error",
+                "could not start a video stream in the device", 1);
+      return -1;
+    }
+  }
+
+  __INIT_COND(&capture_cond);
+  __LOCK_MUTEX(&capture_mutex);
+
+  capture_loop_data_t cl_data;
+  cl_data.options = (void *)my_options;
+  cl_data.config = (void *)my_config;
+
+  ret = __THREAD_CREATE(&capture_thread, capture_loop, (void *)&cl_data);
+
+  if (ret) {
+    fprintf(stderr, "GUVCVIEW: Video thread creation failed\n");
+    gui_error("Guvcview error", "could not start the video capture thread", 1);
+    __UNLOCK_MUTEX(&capture_mutex);
+    __CLOSE_COND(&capture_cond);
+    return -1;
+  } else if (debug_level > 2) {
+    printf("GUVCVIEW: created capture thread with tid: %u\n",
+           (unsigned int)capture_thread);
+  }
+
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  now.tv_sec += 5; /*wait at most 5 seconds for capture_cond*/
+  ret = __COND_TIMED_WAIT(&capture_cond, &capture_mutex, &now);
+  __UNLOCK_MUTEX(&capture_mutex);
+  __CLOSE_COND(&capture_cond);
+
+  if (ret == ETIMEDOUT)
+    fprintf(stderr, "GUVCVIEW: capture_cond wait timedout (5 sec)\n");
+  else if (ret != 0)
+    fprintf(stderr, "GUVCVIEW: capture_cond wait unknown error: %i\n", ret);
+
+  return 0;
+}
 
 /*
  * signal callback
@@ -130,6 +525,8 @@ int main(int argc, char *argv[]) {
 
   /*get config data*/
   config_t *my_config = config_get();
+
+  apply_startup_policy(my_options, my_config);
 
   debug_level = my_options->verbosity;
 
@@ -232,19 +629,86 @@ int main(int argc, char *argv[]) {
   /*set the v4l2 core verbosity*/
   v4l2core_set_verbosity(debug_level);
 
+  if (my_options->disable_libv4l2)
+    v4l2core_disable_libv4l2();
+
+#if ENABLE_GTK3
+  int startup_stress_count = 0;
+  int startup_stress_real_pull = 1;
+  startup_stress_case_t *startup_stress_cases = NULL;
+  int startup_stress_case_count = 0;
+  startup_mode_t startup_mode = STARTUP_MODE_NORMAL;
+  __THREAD_TYPE stress_thread;
+  int stress_thread_started = 0;
+  stress_preview_control_t stress_ctx = {.vd = NULL,
+                                         .device = NULL,
+                                         .rounds = 0,
+                                         .open_ms = 5000,
+                                         .close_ms = 5000};
+#endif
+
+#if ENABLE_GTK3
+  if (!my_options->control_panel && gui == GUI_GTK3) {
+    startup_mode = gui_gtk3_startup_select(
+        my_options->device, sizeof(my_options->device), my_config,
+        &startup_stress_count, &startup_stress_real_pull,
+        &startup_stress_cases, &startup_stress_case_count);
+    if (startup_mode == STARTUP_MODE_QUIT) {
+      config_clean();
+      options_clean();
+      free(config_file);
+      return 0;
+    }
+
+    char *selected_config_path =
+        smart_cat(getenv("HOME"), '/', ".config/guvcview2");
+    char *selected_device_name = get_file_basename(my_options->device);
+    char *selected_config_file =
+        smart_cat(selected_config_path, '/', selected_device_name);
+    free(config_file);
+    config_file = selected_config_file;
+    free(selected_config_path);
+    free(selected_device_name);
+  }
+#endif
+
   /*set the v4l2core device (redefines language catalog)*/
   v4l2_dev_t *vd = create_v4l2_device_handler(my_options->device);
   if (!vd) {
     char message[55];
     snprintf(message, 54, "no video device (%s) found", my_options->device);
     gui_error("Guvcview error", message, 1);
+    config_clean();
     options_clean();
+    free(startup_stress_cases);
+    free(config_file);
     return -1;
   } else
     set_render_flag(render);
 
-  if (my_options->disable_libv4l2)
-    v4l2core_disable_libv4l2();
+#if ENABLE_GTK3
+  if (startup_mode == STARTUP_MODE_STRESS) {
+    if (startup_stress_real_pull) {
+      apply_first_case_to_device(vd, my_config, startup_stress_cases,
+                                 startup_stress_case_count);
+      stress_ctx.vd = vd;
+      stress_ctx.device = my_options->device;
+      stress_ctx.cases = startup_stress_cases;
+      stress_ctx.case_count = startup_stress_case_count;
+      stress_ctx.rounds = startup_stress_count;
+    } else {
+      int ret = write_stress_plan(vd, my_options->device, startup_stress_count,
+                                  startup_stress_cases,
+                                  startup_stress_case_count);
+      close_v4l2_device_handler();
+      config_clean();
+      options_clean();
+      free(startup_stress_cases);
+      free(config_file);
+      return ret;
+    }
+  }
+#endif
 
   /*select capture method*/
   if (strcasecmp(my_config->capture, "read") == 0)
@@ -346,81 +810,49 @@ int main(int argc, char *argv[]) {
 
   encoder_set_verbosity(debug_level);
 
+  int capture_started = 0;
+
   /*start capture thread if not in control_panel mode*/
   if (!my_options->control_panel) {
-    /*
-     * prepare format:
-     *   doing this inside the capture thread may create a race
-     *   condition with gui_attach, as it requires the current
-     *   format to be set
-     */
-    v4l2core_prepare_new_format(vd, my_config->format);
-    /*prepare resolution*/
-    v4l2core_prepare_new_resolution(vd, my_config->width, my_config->height);
-    /*try to set the video stream format on the device*/
-    int ret = v4l2core_update_current_format(vd);
-
-    if (ret != E_OK) {
-      fprintf(stderr, "GUCVIEW: could not set the defined stream format\n");
-      fprintf(stderr, "GUCVIEW: trying first listed stream format\n");
-
-      v4l2core_prepare_valid_format(vd);
-      v4l2core_prepare_valid_resolution(vd);
-      ret = v4l2core_update_current_format(vd);
-
-      if (ret != E_OK) {
-        fprintf(stderr,
-                "GUCVIEW: also could not set the first listed stream format\n");
-        fprintf(stderr, "GUVCVIEW: Video capture failed\n");
-
-        gui_error("Guvcview error",
-                  "could not start a video stream in the device", 1);
-      }
-    }
-
-    if (ret == E_OK) {
-      __INIT_COND(&capture_cond);
-      __LOCK_MUTEX(&capture_mutex);
-
-      capture_loop_data_t cl_data;
-      cl_data.options = (void *)my_options;
-      cl_data.config = (void *)my_config;
-
-      ret = __THREAD_CREATE(&capture_thread, capture_loop, (void *)&cl_data);
-
-      if (ret) {
-        fprintf(stderr, "GUVCVIEW: Video thread creation failed\n");
-        gui_error("Guvcview error", "could not start the video capture thread",
-                  1);
-      } else if (debug_level > 2)
-        printf("GUVCVIEW: created capture thread with tid: %u\n",
-               (unsigned int)capture_thread);
-
-      struct timespec now;
-      clock_gettime(CLOCK_REALTIME, &now);
-      now.tv_sec += 5; /*wait at most 5 seconds for capture_cond*/
-      ret = __COND_TIMED_WAIT(&capture_cond, &capture_mutex, &now);
-      __UNLOCK_MUTEX(&capture_mutex);
-      __CLOSE_COND(&capture_cond);
-
-      if (ret == ETIMEDOUT)
-        fprintf(stderr, "GUVCVIEW: capture_cond wait timedout (5 sec)\n");
-      else if (ret != 0)
-        fprintf(stderr, "GUVCVIEW: capture_cond wait unknown error: %i\n", ret);
-    }
+    if (start_video_capture_thread(my_options, my_config, vd) != 0)
+      goto cleanup;
+    capture_started = 1;
   }
 
   /*initialize the gui */
   gui_attach(800, 600, my_options->control_panel);
 
+#if ENABLE_GTK3
+  if (startup_mode == STARTUP_MODE_STRESS && startup_stress_real_pull) {
+    gui_gtk3_set_stress_controls_locked(1);
+    gui_gtk3_sync_video_controls_from_device();
+    stress_preview_stop_requested = 0;
+
+    int ret = __THREAD_CREATE(&stress_thread, stress_preview_controller_loop,
+                              (void *)&stress_ctx);
+    if (ret) {
+      fprintf(stderr, "GUVCVIEW: stress controller thread creation failed\n");
+      quit_callback(NULL);
+      __THREAD_JOIN(capture_thread);
+      capture_started = 0;
+      goto cleanup;
+    }
+    stress_thread_started = 1;
+  }
+#endif
+
   /*run the gui loop*/
   gui_run();
+  stress_preview_stop_requested = 1;
 
   if (debug_level > 2)
     printf("GUVCVIEW: joining capture thread\n");
-  if (!my_options->control_panel)
+  if (stress_thread_started)
+    __THREAD_JOIN(stress_thread);
+  if (capture_started)
     __THREAD_JOIN(capture_thread);
 
+cleanup:
   if (debug_level > 1)
     printf("GUVCVIEW: closing audio context\n");
   /*closes the audio context (stored staticly in video_capture)*/
@@ -436,6 +868,7 @@ int main(int argc, char *argv[]) {
 
   config_clean();
   options_clean();
+  free(startup_stress_cases);
 
   if (debug_level > 0)
     printf("GUVCVIEW: good bye\n");

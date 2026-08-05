@@ -46,6 +46,123 @@
 
 extern int debug_level;
 
+static GtkWidget *video_controls_grid_ref = NULL;
+static GtkWidget *wgtFrameRate_ref = NULL;
+static GtkWidget *wgtResolution_ref = NULL;
+static GtkWidget *wgtInpType_ref = NULL;
+
+static int get_current_format_index(v4l2_dev_t *vd)
+{
+	return v4l2core_get_frame_format_index(
+		vd,
+		v4l2core_get_requested_frame_format(vd));
+}
+
+static int get_current_resolution_index(v4l2_dev_t *vd, int format_index)
+{
+	return v4l2core_get_format_resolution_index(
+		vd,
+		format_index,
+		v4l2core_get_frame_width(vd),
+		v4l2core_get_frame_height(vd));
+}
+
+static void refill_fps_combo(GtkWidget *wgtFrameRate,
+	v4l2_stream_formats_t *list_stream_formats,
+	int format_index,
+	int resolu_index)
+{
+	char temp_str[20];
+	int deffps = 0;
+
+	g_signal_handlers_block_by_func(GTK_COMBO_BOX_TEXT(wgtFrameRate),
+		G_CALLBACK(frame_rate_changed), NULL);
+
+	GtkListStore *store =
+		GTK_LIST_STORE(gtk_combo_box_get_model(GTK_COMBO_BOX(wgtFrameRate)));
+	gtk_list_store_clear(store);
+
+	for (int i = 0;
+		i < list_stream_formats[format_index].list_stream_cap[resolu_index].numb_frates;
+		i++)
+	{
+		g_snprintf(temp_str, 18, "%i/%i fps",
+			list_stream_formats[format_index].list_stream_cap[resolu_index].framerate_denom[i],
+			list_stream_formats[format_index].list_stream_cap[resolu_index].framerate_num[i]);
+		gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wgtFrameRate), temp_str);
+
+		if ((v4l2core_get_fps_num(get_v4l2_device_handler()) ==
+			 list_stream_formats[format_index].list_stream_cap[resolu_index].framerate_num[i]) &&
+			(v4l2core_get_fps_denom(get_v4l2_device_handler()) ==
+			 list_stream_formats[format_index].list_stream_cap[resolu_index].framerate_denom[i]))
+			deffps = i;
+	}
+
+	gtk_combo_box_set_active(GTK_COMBO_BOX(wgtFrameRate), deffps);
+
+	g_signal_handlers_unblock_by_func(GTK_COMBO_BOX_TEXT(wgtFrameRate),
+		G_CALLBACK(frame_rate_changed), NULL);
+}
+
+static gboolean sync_video_controls_idle(gpointer data)
+{
+	(void)data;
+	v4l2_dev_t *vd = get_v4l2_device_handler();
+	if (!vd || !wgtFrameRate_ref || !wgtResolution_ref || !wgtInpType_ref)
+		return FALSE;
+
+	v4l2_stream_formats_t *list_stream_formats = v4l2core_get_formats_list(vd);
+	int format_index = get_current_format_index(vd);
+	if (format_index < 0)
+		return FALSE;
+
+	int resolu_index = get_current_resolution_index(vd, format_index);
+	if (resolu_index < 0)
+		resolu_index = 0;
+
+	g_signal_handlers_block_by_func(GTK_COMBO_BOX_TEXT(wgtInpType_ref),
+		G_CALLBACK(format_changed), NULL);
+	gtk_combo_box_set_active(GTK_COMBO_BOX(wgtInpType_ref), format_index);
+	g_signal_handlers_unblock_by_func(GTK_COMBO_BOX_TEXT(wgtInpType_ref),
+		G_CALLBACK(format_changed), NULL);
+
+	g_signal_handlers_block_by_func(GTK_COMBO_BOX_TEXT(wgtResolution_ref),
+		G_CALLBACK(resolution_changed), NULL);
+
+	GtkListStore *store =
+		GTK_LIST_STORE(gtk_combo_box_get_model(GTK_COMBO_BOX(wgtResolution_ref)));
+	gtk_list_store_clear(store);
+
+	char temp_str[20];
+	for (int i = 0; i < list_stream_formats[format_index].numb_res; i++)
+	{
+		g_snprintf(temp_str, 18, "%ix%i",
+			list_stream_formats[format_index].list_stream_cap[i].width,
+			list_stream_formats[format_index].list_stream_cap[i].height);
+		gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wgtResolution_ref), temp_str);
+	}
+
+	gtk_combo_box_set_active(GTK_COMBO_BOX(wgtResolution_ref), resolu_index);
+
+	g_signal_handlers_unblock_by_func(GTK_COMBO_BOX_TEXT(wgtResolution_ref),
+		G_CALLBACK(resolution_changed), NULL);
+
+	refill_fps_combo(wgtFrameRate_ref, list_stream_formats, format_index, resolu_index);
+
+	return FALSE;
+}
+
+void gui_gtk3_sync_video_controls_from_device()
+{
+	gdk_threads_add_idle((GSourceFunc)sync_video_controls_idle, NULL);
+}
+
+void gui_gtk3_set_video_controls_locked(int locked)
+{
+	if (video_controls_grid_ref)
+		gtk_widget_set_sensitive(video_controls_grid_ref, locked ? FALSE : TRUE);
+}
+
 /*
  * attach v4l2 video controls tab widget
  * args:
@@ -87,6 +204,7 @@ int gui_attach_gtk3_videoctrls(GtkWidget *parent)
 	}
 
 	GtkWidget *video_controls_grid = gtk_grid_new();
+	video_controls_grid_ref = video_controls_grid;
 	gtk_widget_show (video_controls_grid);
 
 	gtk_grid_set_column_homogeneous (GTK_GRID(video_controls_grid), FALSE);
@@ -155,6 +273,7 @@ int gui_attach_gtk3_videoctrls(GtkWidget *parent)
 	gtk_grid_attach (GTK_GRID(video_controls_grid), label_FPS, 0, line, 1, 1);
 
 	GtkWidget *wgtFrameRate = gtk_combo_box_text_new ();
+	wgtFrameRate_ref = wgtFrameRate;
 	gtk_widget_set_halign (wgtFrameRate, GTK_ALIGN_FILL);
 	gtk_widget_set_hexpand (wgtFrameRate, TRUE);
 
@@ -224,6 +343,7 @@ int gui_attach_gtk3_videoctrls(GtkWidget *parent)
 	gtk_widget_show (label_Resol);
 
 	GtkWidget *wgtResolution = gtk_combo_box_text_new ();
+	wgtResolution_ref = wgtResolution;
 	gtk_widget_set_halign (wgtResolution, GTK_ALIGN_FILL);
 	gtk_widget_set_hexpand (wgtResolution, TRUE);
 
@@ -281,6 +401,7 @@ int gui_attach_gtk3_videoctrls(GtkWidget *parent)
 	gtk_grid_attach (GTK_GRID(video_controls_grid), label_InpType, 0, line, 1, 1);
 
 	GtkWidget *wgtInpType= gtk_combo_box_text_new ();
+	wgtInpType_ref = wgtInpType;
 	gtk_widget_set_halign (wgtInpType, GTK_ALIGN_FILL);
 	gtk_widget_set_hexpand (wgtInpType, TRUE);
 

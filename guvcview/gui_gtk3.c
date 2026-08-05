@@ -65,6 +65,10 @@ static int gtk_main_called = 0;
 static int gtk_init_called = 0;
 /*device list widget*/
 static GtkWidget *wgtDevices = NULL;
+/*control widgets disabled during stress preview*/
+static GtkWidget *stress_button_box = NULL;
+static GtkWidget *stress_tab_box = NULL;
+static int stress_controls_locked = 0;
 /*timer id for devce list events check*/
 static int gtk_devices_timer_id = 0;
 /*timer id for control events check*/
@@ -137,6 +141,31 @@ GtkWidget *get_wgtDevices_gtk3() { return wgtDevices; }
  * returns: void
  */
 void set_wgtDevices_gtk3(GtkWidget *widget) { wgtDevices = widget; }
+
+static gboolean apply_stress_controls_locked(gpointer data) {
+  int locked = GPOINTER_TO_INT(data);
+  stress_controls_locked = locked;
+
+  if (stress_button_box)
+    gtk_widget_set_sensitive(stress_button_box, locked ? FALSE : TRUE);
+  if (stress_tab_box)
+    gtk_widget_set_sensitive(stress_tab_box, locked ? FALSE : TRUE);
+
+  gui_gtk3_set_video_controls_locked(locked);
+
+  if (locked)
+    gui_status_message_gtk3(_("Stress test running: controls are read-only"));
+
+  return FALSE;
+}
+
+void gui_gtk3_set_stress_controls_locked(int locked) {
+  stress_controls_locked = locked ? 1 : 0;
+  gdk_threads_add_idle((GSourceFunc)apply_stress_controls_locked,
+                       GINT_TO_POINTER(locked ? 1 : 0));
+}
+
+int gui_gtk3_get_stress_controls_locked(void) { return stress_controls_locked; }
 
 /*
  * get the video codec group list
@@ -627,6 +656,7 @@ int gui_attach_gtk3(int width, int height) {
 
   /*----------------------------- Buttons -----------------------------------*/
   GtkWidget *HButtonBox = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
+  stress_button_box = HButtonBox;
   gtk_widget_set_halign(HButtonBox, GTK_ALIGN_FILL);
   gtk_widget_set_hexpand(HButtonBox, TRUE);
   gtk_button_box_set_layout(GTK_BUTTON_BOX(HButtonBox), GTK_BUTTONBOX_SPREAD);
@@ -724,6 +754,7 @@ int gui_attach_gtk3(int width, int height) {
 
   /*--------------------------- Tab container -------------------------------*/
   GtkWidget *tab_box = gtk_notebook_new();
+  stress_tab_box = tab_box;
   gtk_widget_show(tab_box);
 
   /*------------------------ Image controls Tab -----------------------------*/
@@ -943,6 +974,9 @@ int gui_attach_gtk3(int width, int height) {
 
   /* attach to main window container */
   gtk_container_add(GTK_CONTAINER(main_window), maintable);
+
+  if (stress_controls_locked)
+    apply_stress_controls_locked(GINT_TO_POINTER(1));
 
   /* add key events*/
   gtk_widget_add_events(GTK_WIDGET(main_window),

@@ -214,6 +214,42 @@ int get_encoder_status();
 void request_format_update();
 
 /*
+ * enable or disable stress preview frame counting
+ * args:
+ *    value - flag value
+ *
+ * asserts:
+ *    none
+ *
+ * returns: none
+ */
+void stress_preview_counter_enable(int value);
+
+/*
+ * reset the stress preview frame counter
+ * args:
+ *    none
+ *
+ * asserts:
+ *    none
+ *
+ * returns: none
+ */
+void stress_preview_counter_reset();
+
+/*
+ * get and reset the stress preview frame counter
+ * args:
+ *    none
+ *
+ * asserts:
+ *    none
+ *
+ * returns: frame count
+ */
+uint64_t stress_preview_counter_get_and_reset();
+
+/*
  * create a v4l2 device handler
  * args:
  *    device - device name

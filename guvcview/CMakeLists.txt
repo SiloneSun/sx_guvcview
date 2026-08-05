@@ -7,6 +7,7 @@ option(USE_QT6  "Enable Qt6 gui" OFF)
 
 add_compile_definitions(GETTEXT_PACKAGE="guvcview")
 add_compile_definitions(PACKAGE_DATA_DIR="${CMAKE_INSTALL_DATADIR}")
+add_compile_definitions(PACKAGE_SYSCONF_DIR="${CMAKE_INSTALL_FULL_SYSCONFDIR}")
 add_compile_definitions(VERSION="${CMAKE_PROJECT_VERSION}")
 
 add_executable(guvcview
@@ -34,6 +35,7 @@ if(USE_GTK3)
       gui_gtk3_h264ctrls.c
       gui_gtk3_meet4kctrls.c
       gui_gtk3_menu.c
+      gui_gtk3_startup.c
       gui_gtk3_v4l2ctrls.c
       gui_gtk3_videoctrls.c)
   endif()
@@ -83,4 +85,10 @@ target_link_libraries(guvcview
   gviewrender
   gviewv4l2core)
 
+set_target_properties(guvcview PROPERTIES
+  BUILD_WITH_INSTALL_RPATH TRUE
+  INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+
 install(TARGETS guvcview)
+install(FILES ${CMAKE_SOURCE_DIR}/sx_guvcview_startup.conf
+        DESTINATION ${CMAKE_INSTALL_SYSCONFDIR})

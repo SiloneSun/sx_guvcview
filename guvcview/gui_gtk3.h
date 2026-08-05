@@ -367,4 +367,21 @@ GtkWidget *get_wgtDevices_gtk3();
  */
 void set_wgtDevices_gtk3(GtkWidget *widget);
 
+/*
+ * sync video control widgets from the current v4l2 device state
+ */
+void gui_gtk3_sync_video_controls_from_device();
+
+/*
+ * lock/unlock the video control widgets
+ */
+void gui_gtk3_set_video_controls_locked(int locked);
+
+/*
+ * lock/unlock the main GUI controls while the stress preview owns streaming
+ */
+void gui_gtk3_set_stress_controls_locked(int locked);
+
+int gui_gtk3_get_stress_controls_locked(void);
+
 #endif
