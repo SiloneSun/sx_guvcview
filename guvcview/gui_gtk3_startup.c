@@ -25,6 +25,8 @@ typedef struct _startup_dialog_data_t {
   GtkWidget *resolution;
   GtkWidget *fps;
   GtkWidget *stress_count;
+  GtkWidget *stress_open_seconds;
+  GtkWidget *stress_close_seconds;
   GtkWidget *stress_pull;
   GtkWidget *stress_select;
   char **device_paths;
@@ -249,6 +251,8 @@ static void update_mode_sensitive(startup_dialog_data_t *data) {
   gtk_widget_set_sensitive(data->resolution, !stress_mode);
   gtk_widget_set_sensitive(data->fps, !stress_mode);
   gtk_widget_set_sensitive(data->stress_count, stress_mode);
+  gtk_widget_set_sensitive(data->stress_open_seconds, stress_mode);
+  gtk_widget_set_sensitive(data->stress_close_seconds, stress_mode);
   gtk_widget_set_sensitive(data->stress_pull, stress_mode);
   gtk_widget_set_sensitive(data->stress_select, stress_mode);
 }
@@ -524,16 +528,21 @@ static void on_stress_select_clicked(GtkButton *button, gpointer user_data) {
 
 startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
                                        config_t *config, int *stress_count,
+                                       int *stress_open_ms, int *stress_close_ms,
                                        int *stress_real_pull,
                                        startup_stress_case_t **stress_cases,
                                        int *stress_case_count) {
   assert(device != NULL);
   assert(config != NULL);
   assert(stress_count != NULL);
+  assert(stress_open_ms != NULL);
+  assert(stress_close_ms != NULL);
   assert(stress_real_pull != NULL);
   assert(stress_cases != NULL);
   assert(stress_case_count != NULL);
   *stress_count = 0;
+  *stress_open_ms = 2000;
+  *stress_close_ms = 2000;
   *stress_real_pull = 1;
   *stress_cases = NULL;
   *stress_case_count = 0;
@@ -552,6 +561,8 @@ startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
       .resolution = NULL,
       .fps = NULL,
       .stress_count = NULL,
+      .stress_open_seconds = NULL,
+      .stress_close_seconds = NULL,
       .stress_pull = NULL,
       .stress_select = NULL,
       .device_paths = NULL,
@@ -568,7 +579,7 @@ startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
   GtkWidget *dialog = gtk_dialog_new_with_buttons(
       _("Guvcview Startup"), NULL, GTK_DIALOG_MODAL, _("Quit"),
       GTK_RESPONSE_CANCEL, _("Start"), GTK_RESPONSE_ACCEPT, NULL);
-  gtk_window_set_default_size(GTK_WINDOW(dialog), 460, 310);
+  gtk_window_set_default_size(GTK_WINDOW(dialog), 460, 380);
 
   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
   GtkWidget *grid = gtk_grid_new();
@@ -589,14 +600,24 @@ startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
   add_labeled_combo(grid, _("Resolution:"), 3, &data.resolution);
   add_labeled_combo(grid, _("Frame Rate:"), 4, &data.fps);
   add_labeled_spin(grid, _("Test Count:"), 5, &data.stress_count);
+  add_labeled_spin(grid, _("Stream duration (s):"), 6,
+                   &data.stress_open_seconds);
+  gtk_spin_button_set_range(GTK_SPIN_BUTTON(data.stress_open_seconds), 1,
+                            3600);
+  gtk_spin_button_set_value(GTK_SPIN_BUTTON(data.stress_open_seconds), 2);
+  add_labeled_spin(grid, _("Close interval (s):"), 7,
+                   &data.stress_close_seconds);
+  gtk_spin_button_set_range(GTK_SPIN_BUTTON(data.stress_close_seconds), 0,
+                            3600);
+  gtk_spin_button_set_value(GTK_SPIN_BUTTON(data.stress_close_seconds), 2);
   data.stress_pull = gtk_check_button_new_with_label(_("Actually pull stream"));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(data.stress_pull), TRUE);
   gtk_widget_set_halign(data.stress_pull, GTK_ALIGN_START);
-  gtk_grid_attach(GTK_GRID(grid), data.stress_pull, 1, 6, 1, 1);
+  gtk_grid_attach(GTK_GRID(grid), data.stress_pull, 1, 8, 1, 1);
   data.stress_select = gtk_button_new_with_label(_("Select Test Items"));
   gtk_widget_set_halign(data.stress_select, GTK_ALIGN_FILL);
   gtk_widget_set_hexpand(data.stress_select, TRUE);
-  gtk_grid_attach(GTK_GRID(grid), data.stress_select, 1, 7, 1, 1);
+  gtk_grid_attach(GTK_GRID(grid), data.stress_select, 1, 9, 1, 1);
 
   if (populate_device_combo(&data, device) != 0) {
     show_startup_warning(GTK_WINDOW(dialog),
@@ -652,9 +673,18 @@ startup_mode_t gui_gtk3_startup_select(char *device, size_t device_size,
     if (gtk_combo_box_get_active(GTK_COMBO_BOX(data.mode)) == 1) {
       const int count =
           gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(data.stress_count));
+      const int open_seconds = gtk_spin_button_get_value_as_int(
+          GTK_SPIN_BUTTON(data.stress_open_seconds));
+      const int close_seconds = gtk_spin_button_get_value_as_int(
+          GTK_SPIN_BUTTON(data.stress_close_seconds));
       if (count <= 0 || count > 10000)
         continue;
+      if (open_seconds <= 0 || open_seconds > 3600 || close_seconds < 0 ||
+          close_seconds > 3600)
+        continue;
       *stress_count = count;
+      *stress_open_ms = open_seconds * 1000;
+      *stress_close_ms = close_seconds * 1000;
       *stress_real_pull =
           gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(data.stress_pull))
               ? 1

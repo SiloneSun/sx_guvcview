@@ -262,6 +262,7 @@ static void *stress_preview_controller_loop(void *arg) {
       int open_interrupted = stress_preview_wait_ms(ctx->open_ms);
       uint64_t frames = stress_preview_counter_get_and_reset();
 
+      render_set_preview_black(1);
       int stop_ret = v4l2core_request_stop_stream(vd);
       if (open_interrupted) {
         fprintf(fp, "%d,%d,%s,%d,%d,interrupted,%llu,interrupted_open\n",
@@ -286,6 +287,9 @@ static void *stress_preview_controller_loop(void *arg) {
               (unsigned long long)frames,
               (stop_ret == 0) ? "preview" : "stop_failed");
       fflush(fp);
+
+      if (case_index != ctx->case_count || round != ctx->rounds)
+        render_prepare_preview_stream();
     }
   }
 
@@ -313,7 +317,7 @@ stress_done:
 }
 
 static int write_stress_plan(v4l2_dev_t *vd, const char *device,
-                             int stress_count,
+                             int stress_count, int open_ms, int close_ms,
                              const startup_stress_case_t *stress_cases,
                              int stress_case_count) {
   const char *home = getenv("HOME");
@@ -341,6 +345,8 @@ static int write_stress_plan(v4l2_dev_t *vd, const char *device,
   fprintf(fp, "# rounds=%d\n", stress_count);
   fprintf(fp, "# cases_per_round=%d\n", cases_per_round);
   fprintf(fp, "# total_cases=%d\n", cases_per_round * stress_count);
+  fprintf(fp, "# open_seconds=%d\n", open_ms / 1000);
+  fprintf(fp, "# close_seconds=%d\n", close_ms / 1000);
   fprintf(fp, "# result file=%s\n", result_file);
   fprintf(fp, "\n");
   fprintf(fp, "round,case,format,width,height,result,frames,detail\n");
@@ -634,6 +640,8 @@ int main(int argc, char *argv[]) {
 
 #if ENABLE_GTK3
   int startup_stress_count = 0;
+  int startup_stress_open_ms = 2000;
+  int startup_stress_close_ms = 2000;
   int startup_stress_real_pull = 1;
   startup_stress_case_t *startup_stress_cases = NULL;
   int startup_stress_case_count = 0;
@@ -643,15 +651,16 @@ int main(int argc, char *argv[]) {
   stress_preview_control_t stress_ctx = {.vd = NULL,
                                          .device = NULL,
                                          .rounds = 0,
-                                         .open_ms = 5000,
-                                         .close_ms = 5000};
+                                         .open_ms = 2000,
+                                         .close_ms = 2000};
 #endif
 
 #if ENABLE_GTK3
   if (!my_options->control_panel && gui == GUI_GTK3) {
     startup_mode = gui_gtk3_startup_select(
         my_options->device, sizeof(my_options->device), my_config,
-        &startup_stress_count, &startup_stress_real_pull,
+        &startup_stress_count, &startup_stress_open_ms,
+        &startup_stress_close_ms, &startup_stress_real_pull,
         &startup_stress_cases, &startup_stress_case_count);
     if (startup_mode == STARTUP_MODE_QUIT) {
       config_clean();
@@ -696,9 +705,12 @@ int main(int argc, char *argv[]) {
       stress_ctx.cases = startup_stress_cases;
       stress_ctx.case_count = startup_stress_case_count;
       stress_ctx.rounds = startup_stress_count;
+      stress_ctx.open_ms = startup_stress_open_ms;
+      stress_ctx.close_ms = startup_stress_close_ms;
     } else {
       int ret = write_stress_plan(vd, my_options->device, startup_stress_count,
-                                  startup_stress_cases,
+                                  startup_stress_open_ms,
+                                  startup_stress_close_ms, startup_stress_cases,
                                   startup_stress_case_count);
       close_v4l2_device_handler();
       config_clean();

@@ -44,6 +44,7 @@
 #include "gviewv4l2core.h"
 #include "options.h"
 #include "video_capture.h"
+#include <glib.h>
 // #include "../config.h"
 
 /*flags*/
@@ -90,6 +91,12 @@ static __THREAD_TYPE encoder_thread;
 static int my_encoder_status = 0;
 
 static char status_message[80];
+
+// 供 UI 线程读取的实时统计数据
+double g_stats_fps = 0.0;
+double g_stats_bitrate_mbps = 0.0;
+int g_stats_width = 0;
+int g_stats_height = 0;
 
 /*
  * set render flag
@@ -1001,7 +1008,13 @@ void *capture_loop(void *data) {
   __COND_SIGNAL(&capture_cond);
   __UNLOCK_MUTEX(&capture_mutex);
 
+  // 初始化统计数据计时器
+  guint64 stats_byte_count = 0;
+  gint64 stats_last_time = g_get_monotonic_time();
+
   while (!quit) {
+    render_preview_tick();
+
     if (restart) {
       int current_width = v4l2core_get_frame_width(my_vd);
       int current_height = v4l2core_get_frame_height(my_vd);
@@ -1040,7 +1053,8 @@ void *capture_loop(void *data) {
           printf("GUVCVIEW: resolution changed, reseting render\n");
 
         /*close render*/
-        render_close();
+        render_reset(v4l2core_get_frame_width(my_vd),
+                     v4l2core_get_frame_height(my_vd));
 
         /*restart the render with new format*/
         if (render_init(render, v4l2core_get_frame_width(my_vd),
@@ -1207,6 +1221,31 @@ void *capture_loop(void *data) {
                v4l2core_get_realfps(my_vd));
       render_set_caption(render_caption);
       render_frame(frame->yuv_frame);
+
+      // -------- 实时统计代码开始 --------
+      // 1. 累加字节数（计算码率用）
+      if (v4l2core_get_requested_frame_format(my_vd) == V4L2_PIX_FMT_H264) {
+          stats_byte_count += frame->h264_frame_size;
+      } else if (v4l2core_get_requested_frame_format(my_vd) == V4L2_PIX_FMT_MJPEG) {
+          stats_byte_count += frame->raw_frame_size;
+      } else {
+          // 未压缩的 YUV 格式，大小约为 宽*高*1.5
+          stats_byte_count += (frame->width * frame->height * 3) / 2;
+      }
+
+      // 2. 每隔 1 秒更新一次全局统计变量
+      gint64 current_time = g_get_monotonic_time();
+      if (current_time - stats_last_time >= 1000000) { // 1秒 = 1,000,000 微秒
+          g_stats_fps = v4l2core_get_realfps(my_vd);
+          g_stats_bitrate_mbps = (stats_byte_count * 8.0) / 1000000.0; // 转为 Mbps
+          g_stats_width = frame->width;
+          g_stats_height = frame->height;
+
+          // 清零累加器，准备下一秒的统计
+          stats_byte_count = 0;
+          stats_last_time = current_time;
+      }
+      // -------- 实时统计代码结束 --------
 
       /*we are done with the frame buffer release it*/
       v4l2core_release_frame(my_vd, frame);

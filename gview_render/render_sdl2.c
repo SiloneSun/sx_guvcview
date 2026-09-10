@@ -125,6 +125,22 @@ static int video_init(int width, int height, int flags, int win_w, int win_h) {
     SDL_SetWindowSize(sdl_window, w, h);
   }
 
+  /* Keep the existing window and renderer across stream format changes. */
+  if (main_renderer != NULL) {
+    SDL_RenderSetLogicalSize(main_renderer, width, height);
+    if (rending_texture)
+      SDL_DestroyTexture(rending_texture);
+    rending_texture = SDL_CreateTexture(
+        main_renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING,
+        width, height);
+    if (rending_texture == NULL) {
+      fprintf(stderr, "RENDER: (SDL2) Couldn't recreate texture: %s\n",
+              SDL_GetError());
+      return -4;
+    }
+    return 0;
+  }
+
   if (render_verbosity > 2) {
     /* Allocate a renderer info struct*/
     SDL_RendererInfo *rend_info =
@@ -286,6 +302,30 @@ int render_sdl2_frame(uint8_t *frame, int width, int height) {
 
   SDL_RenderPresent(main_renderer);
 
+  return 0;
+}
+
+void render_sdl2_black(void) {
+  if (!main_renderer)
+    return;
+
+  SDL_SetRenderDrawColor(main_renderer, 0, 0, 0, 255);
+  SDL_RenderClear(main_renderer);
+  SDL_RenderPresent(main_renderer);
+}
+
+int render_sdl2_reset(int width, int height) {
+  if (!sdl_window)
+    return -1;
+
+  if (rending_texture)
+    SDL_DestroyTexture(rending_texture);
+  rending_texture = NULL;
+
+  if (!main_renderer)
+    return -1;
+
+  SDL_RenderSetLogicalSize(main_renderer, width, height);
   return 0;
 }
 

@@ -40,6 +40,7 @@
 /* support for internationalization - i18n */
 #include <libintl.h>
 #include <locale.h>
+#include <pthread.h>
 
 // #include "../config.h"
 #include "gviewrender.h"
@@ -59,6 +60,11 @@ static int render_api = RENDER_SDL;
 
 static int my_width = 0;
 static int my_height = 0;
+
+static pthread_mutex_t preview_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int preview_black = 0;
+static int preview_wait_first_frame = 0;
+static int preview_black_presented = 0;
 
 static uint32_t my_osd_mask = REND_OSD_NONE;
 static uint32_t my_crosshair_color_rgb = 0x0000FF00;
@@ -330,6 +336,18 @@ int render_frame(uint8_t *frame) {
   assert(frame != NULL);
 
   int ret = 0;
+  pthread_mutex_lock(&preview_state_mutex);
+  if (preview_black && !preview_wait_first_frame) {
+    pthread_mutex_unlock(&preview_state_mutex);
+    render_preview_tick();
+    return 0;
+  }
+  if (preview_wait_first_frame) {
+    preview_wait_first_frame = 0;
+    preview_black = 0;
+    preview_black_presented = 0;
+  }
+  pthread_mutex_unlock(&preview_state_mutex);
   switch (render_api) {
   case RENDER_NONE:
     break;
@@ -353,6 +371,74 @@ int render_frame(uint8_t *frame) {
   }
 
   return ret;
+}
+
+void render_reset(int width, int height) {
+  my_width = width;
+  my_height = height;
+
+  pthread_mutex_lock(&preview_state_mutex);
+  preview_black_presented = 0;
+  pthread_mutex_unlock(&preview_state_mutex);
+
+  switch (render_api) {
+#if ENABLE_SDL2
+  case RENDER_SDL:
+    if (render_sdl2_reset(width, height) != 0)
+      render_api = RENDER_NONE;
+    break;
+#endif
+#if ENABLE_SFML
+  case RENDER_SFML:
+    /* SFML has no window-preserving reset API; retain the old behavior. */
+    render_sfml_clean();
+    break;
+#endif
+  default:
+    break;
+  }
+}
+
+void render_set_preview_black(int enabled) {
+  pthread_mutex_lock(&preview_state_mutex);
+  preview_black = enabled ? 1 : 0;
+  preview_wait_first_frame = 0;
+  preview_black_presented = 0;
+  pthread_mutex_unlock(&preview_state_mutex);
+}
+
+void render_prepare_preview_stream(void) {
+  pthread_mutex_lock(&preview_state_mutex);
+  preview_black = 1;
+  preview_wait_first_frame = 1;
+  preview_black_presented = 0;
+  pthread_mutex_unlock(&preview_state_mutex);
+}
+
+void render_preview_tick(void) {
+  int draw_black = 0;
+  pthread_mutex_lock(&preview_state_mutex);
+  if (preview_black && !preview_wait_first_frame && !preview_black_presented) {
+    preview_black_presented = 1;
+    draw_black = 1;
+  }
+  pthread_mutex_unlock(&preview_state_mutex);
+
+  if (draw_black) {
+    switch (render_api) {
+#if ENABLE_SDL2
+    case RENDER_SDL:
+      render_sdl2_black();
+      break;
+#endif
+#if ENABLE_SFML
+    case RENDER_SFML:
+      break;
+#endif
+    default:
+      break;
+    }
+  }
 }
 
 /*

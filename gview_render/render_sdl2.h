@@ -56,6 +56,12 @@ int init_render_sdl2(int width, int height, int flags, int win_w, int win_h);
  */
 int render_sdl2_frame(uint8_t *frame, int width, int height);
 
+/* Recreate the renderer and texture while keeping the SDL window alive. */
+int render_sdl2_reset(int width, int height);
+
+/* Present a pure black frame. */
+void render_sdl2_black(void);
+
 /*
  * set sdl1 render caption
  * args:

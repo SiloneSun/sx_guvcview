@@ -140,14 +140,14 @@ In the startup dialog:
 
 1. Select `Stress test`.
 2. Select the capture video node.
-3. Enter `Test Count`.
+3. Enter `Test Count`, `Stream duration (s)`, and `Close interval (s)`.
 4. Keep `Actually pull stream` checked if real preview streaming is required.
 5. Click `Select Test Items` if only part of the device capability list should be tested.
 6. Click `Start`.
 
 The test count must be an integer from `1` to `10000`.
 
-Each selected `format + resolution` item is opened for 5 seconds and then closed for 5 seconds. One full pass through all selected items is one round.
+`Stream duration (s)` defaults to `2` and accepts `1..3600`. `Close interval (s)` defaults to `2` and accepts `0..3600`; set it to `0` to switch cases without an additional idle interval. One full pass through all selected `format + resolution` items is one round.
 
 Frame rate is not a stress test dimension. For each selected `format + resolution`, the first frame rate advertised by the device is used.
 

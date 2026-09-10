@@ -74,6 +74,16 @@ static int gtk_devices_timer_id = 0;
 /*timer id for control events check*/
 static int gtk_control_events_timer_id = 0;
 
+// 用于显示流媒体信息的全局标签指针
+GtkWidget *label_resolution = NULL;
+GtkWidget *label_fps = NULL;
+GtkWidget *label_bitrate = NULL;
+// 声明来自 video_capture.c 的全局统计变量
+extern double g_stats_fps;
+extern double g_stats_bitrate_mbps;
+extern int g_stats_width;
+extern int g_stats_height;
+
 /*
  * sets the status message
  * args:
@@ -567,6 +577,27 @@ void gui_error_gtk3(const char *title, const char *message, int fatal) {
   quit_callback(NULL); /*terminate the program*/
 }
 
+// 增加一个回调函数， 更新分辨率、帧率、码率的显示
+gboolean update_stats_ui(gpointer data) {
+    if (label_resolution && label_fps && label_bitrate) {
+        char text_buffer[128];
+        
+        // 更新分辨率
+        snprintf(text_buffer, sizeof(text_buffer), "Resolution: %d x %d", 
+                 g_stats_width, g_stats_height);
+        gtk_label_set_text(GTK_LABEL(label_resolution), text_buffer);
+
+        // 更新帧率
+        snprintf(text_buffer, sizeof(text_buffer), "FPS: %.2f", g_stats_fps);
+        gtk_label_set_text(GTK_LABEL(label_fps), text_buffer);
+
+        // 更新码率
+        snprintf(text_buffer, sizeof(text_buffer), "Bitrate: %.2f Mbps", g_stats_bitrate_mbps);
+        gtk_label_set_text(GTK_LABEL(label_bitrate), text_buffer);
+    }
+    return G_SOURCE_CONTINUE; // 保持定时器持续运行
+}
+
 /*
  * GUI initialization
  * args:
@@ -795,6 +826,55 @@ int gui_attach_gtk3(int width, int height) {
   gtk_grid_attach(GTK_GRID(tab_1), tab_1_label, 1, 0, 1, 1);
 
   gtk_notebook_append_page(GTK_NOTEBOOK(tab_box), scroll_1, tab_1);
+
+  // 在这里添加一个新的标签页，用来显示实时的帧率、码率、分辨率等信息
+    /*-------------------------- Stream Info Tab -----------------------------*/
+  // 1. 创建标签页的标题 (图标 + 文字)
+  GtkWidget *tab_stream = gtk_grid_new();
+  gtk_widget_show(tab_stream);
+
+  GtkWidget *tab_stream_label = gtk_label_new(_("Stream Info"));
+  gtk_widget_show(tab_stream_label);
+
+  GtkWidget *tab_stream_icon = gtk_image_new_from_icon_name(
+      "utilities-system-monitor", GTK_ICON_SIZE_LARGE_TOOLBAR);
+  gtk_widget_show(tab_stream_icon);
+
+  gtk_grid_attach(GTK_GRID(tab_stream), tab_stream_icon, 0, 0, 1, 1);
+  gtk_grid_attach(GTK_GRID(tab_stream), tab_stream_label, 1, 0, 1, 1);
+
+  // 2. 创建标签页的内容 (使用 Grid 来排版)
+  GtkWidget *stats_grid = gtk_grid_new();
+  gtk_grid_set_row_spacing(GTK_GRID(stats_grid), 15);
+  gtk_grid_set_column_spacing(GTK_GRID(stats_grid), 30);
+  gtk_widget_set_margin_top(stats_grid, 20);
+  gtk_widget_set_margin_start(stats_grid, 20);
+  gtk_widget_show(stats_grid);
+
+  // 创建三个 Label，并赋值给全局变量
+  label_resolution = gtk_label_new("Resolution: -- x --");
+  gtk_widget_show(label_resolution);
+  gtk_grid_attach(GTK_GRID(stats_grid), label_resolution, 0, 0, 1, 1);
+
+  label_fps = gtk_label_new("FPS: --");
+  gtk_widget_show(label_fps);
+  gtk_grid_attach(GTK_GRID(stats_grid), label_fps, 0, 1, 1, 1);
+
+  label_bitrate = gtk_label_new("Bitrate: -- kbps");
+  gtk_widget_show(label_bitrate);
+  gtk_grid_attach(GTK_GRID(stats_grid), label_bitrate, 0, 2, 1, 1);
+
+  // 3. 将内容放入滚动窗口
+  GtkWidget *stats_scroll = gtk_scrolled_window_new(NULL, NULL);
+  gtk_scrolled_window_set_placement(GTK_SCROLLED_WINDOW(stats_scroll),
+                                    GTK_CORNER_TOP_LEFT);
+  gtk_widget_show(stats_scroll);
+  gtk_container_add(GTK_CONTAINER(stats_scroll), stats_grid);
+
+  // 4. 将新标签页追加到 notebook 中
+  gtk_notebook_append_page(GTK_NOTEBOOK(tab_box), stats_scroll, tab_stream);
+  // 每 500 毫秒刷新一次 UI 上的统计数据
+  g_timeout_add(500, (GSourceFunc)update_stats_ui, NULL);
 
   /*-------------------------- OBSBOT Meet 4K tab --------------------------*/
   if (get_uvc_meet4k_unit_id(get_v4l2_device_handler()),

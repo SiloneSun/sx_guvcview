@@ -237,6 +237,18 @@ void render_set_caption(const char *caption);
  */
 int render_frame(uint8_t *frame);
 
+/* Keep the preview window alive while switching between stream sessions. */
+void render_reset(int width, int height);
+
+/* Request a black preview while the stream is stopped. */
+void render_set_preview_black(int enabled);
+
+/* Prepare the next stream session; the first frame restores the preview. */
+void render_prepare_preview_stream(void);
+
+/* Apply a pending black-preview request from the capture thread. */
+void render_preview_tick(void);
+
 /*
  * get event index on render_events_list
  * args:
