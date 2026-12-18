@@ -10,7 +10,7 @@ The device needs the new sv_hal executable and updated `resources/sv_hal_uvc_con
 
 In **Image Controls**, select Manual exposure, then Exposure Time. The device accepts Manual (UVC 1) and Aperture Priority (UVC 8, automatic exposure on this fixed-aperture device). Exposure time is in 100 microsecond units, with a 30fps range of 1–333; the interface default is 100 (10ms). An inactive/unready ISP returns an error. These are protocol defaults, not measured IQ-file defaults.
 
-In **SV Controls**, select Connect for the current camera, Initialize, wait for completion, then Motors ON. Hold a direction to move, release to stop. Speed is 100–1000 thousandths of full speed. Recenter, STOP, Motors OFF and Release are discrete commands. A command being accepted is distinct from completion. Motor flags represent the last communication result, not continuous measurement.
+In **SV Controls**, select Connect for the current camera, Initialize, wait for completion, then Motors ON. Hold a direction to move, release to stop. Speed is 100–1000 thousandths of full speed. Recenter, 回头 / Turn Back, STOP, Motors OFF and Release are discrete commands. Turn Back switches front/back heading; it requires initialized communication and enabled motors. The button is disabled when the device does not advertise support (including older firmware). A command being accepted is distinct from completion. Motor flags represent the last communication result, not continuous measurement.
 
 ## Boundaries and lifetime
 
@@ -27,9 +27,9 @@ Customer GUID bytes: `6a d1 49 2c b8 32 85 44 3e a8 64 3a 15 23 62 f2`. Discover
 
 Request: magic `SVC1` at 0, opcode at 4, reserved zero at 5–7, session uint64 at 8, increasing nonzero request uint32 at 16, signed yaw/pitch/roll int16 at 20/22/24 and speed uint16 at 26 for input only. Axes range -1000..1000, speed 0..1000. Remaining bytes zero.
 
-Reply: same magic/op/session/request; signed acceptance status at 20, asynchronous command uint64 at 24, latest completed uint64 at 32, signed completion status at 40, flags uint32 at 44, remaining bytes zero. Flags: supported, initialized, motors enabled, busy, link fault, stop unconfirmed, motors known (bits 0–6).
+Reply: same magic/op/session/request; signed acceptance status at 20, asynchronous command uint64 at 24, latest completed uint64 at 32, signed completion status at 40, flags uint32 at 44, remaining bytes zero. Flags: supported, initialized, motors enabled, busy, link fault, stop unconfirmed, motors known (bits 0–6); bit 7 advertises Turn Back support.
 
-Opcodes: 0 hello, 1 initialize, 2 release, 3 enable, 4 disable, 5 recenter, 6 stop, 7 refresh, 8 acquire, 9 input, 10 relinquish, 11 cached status. Hello uses session 0 and returns a new nonzero session. The device keeps the App lease token private. Repeated identical latest requests return cached results without renewing input; older/conflicting IDs are rejected. Session isolation is not authentication.
+Opcodes: 0 hello, 1 initialize, 2 release, 3 enable, 4 disable, 5 recenter, 6 stop, 7 refresh, 8 acquire, 9 input, 10 relinquish, 11 cached status, 12 turn back. Hello uses session 0 and returns a new nonzero session. The device keeps the App lease token private. Repeated identical latest requests return cached results without renewing input; older/conflicting IDs are rejected. Session isolation is not authentication.
 
 ## Local transport regression
 
@@ -44,3 +44,28 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Iguvcview \
 ```
 
 This wraps ioctl and requires no attached camera. It checks request packing, negative axes, reserved padding, response IDs/sessions/magic, no retry after failed SET, lease changes and request exhaustion. It does not test kernel XU routing, GTK interaction, actual exposure effects or mechanical motion.
+
+
+## Turn Back addition (2026-12-18)
+
+Uses the existing SVC1 selector and 64-byte layout; no configfs script change is required. Existing opcodes remain unchanged. The device serial adapter sends Zhiyun command 0xC021 parameter 1, distinct from Recenter parameter 0. It first stops manual velocity and invalidates old joystick input. A reply means the command was acknowledged, not that physical turning has finished. No automatic image mirroring or camera reconfiguration is added.
+
+Changed device files (relative to sv_hal):
+
+- hal/hal_gimbal.h
+- app/gimbal/gimbal_control.h, app/gimbal/gimbal_controller.cpp
+- app/control/application_control.h, app/control/application_controller.h, app/control/application_controller.cpp
+- hal_adaptor/zhiyun/zhiyun_gimbal.h, hal_adaptor/zhiyun/zhiyun_gimbal.cpp
+- bsp/308g/gimbal/zhiyun_protocol.h
+- app/uvc/uvc_controls.cpp
+- tests/gimbal_controller_test.cpp, tests/zhiyun_gimbal_test.cpp, tests/uvc_controls_test.cpp
+- rule/project_rule.md
+
+Changed host files:
+
+- guvcview/sv_uvc_control.h, guvcview/sv_uvc_control.c
+- guvcview/gui_gtk3_sv_controls.c
+- tests/sv_uvc_transport_test.c
+- SV_UVC_CONTROLS.md
+
+Local host build/install and mock transport test passed. Device test sources cover lease revocation, unsupported capability, opcode dispatch/replay, actual serial command parameter, pre-command zero velocity and timeout cleanup; per user rules these device tests were not compiled or executed. Physical turning remains unverified.

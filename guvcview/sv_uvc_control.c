@@ -62,7 +62,7 @@ static uint8_t discover(uint64_t bus, uint64_t address)
 }
 int sv_uvc_command(sv_uvc_link* link, unsigned op, int yaw, int pitch, int roll, unsigned speed, sv_uvc_reply* reply)
 {
-    if(link->fd<0 || op>11 || link->request==UINT32_MAX) return -EINVAL;
+    if(link->fd<0 || op>SV_UVC_OP_TURN_BACK || link->request==UINT32_MAX) return -EINVAL;
     uint8_t data[WIRE_SIZE]={0};
     memcpy(data,"SVC1",4); data[4]=op;
     put_le(data+8,op ? link->session : 0,8);
@@ -82,7 +82,7 @@ int sv_uvc_command(sv_uvc_link* link, unsigned op, int yaw, int pitch, int roll,
     reply->completed=get_le(data+32,8); reply->completed_status=(int32_t)get_le(data+40,4);
     reply->flags=get_le(data+44,4);
     if(!reply->status && op==8) link->leased=1;
-    if(op==10 || op==2) link->leased=0;
+    if(!reply->status && (op==10 || (op>=1 && op<=7) || op==SV_UVC_OP_TURN_BACK)) link->leased=0;
     return 0;
 }
 void sv_uvc_close(sv_uvc_link* link)

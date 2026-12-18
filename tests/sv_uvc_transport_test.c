@@ -47,6 +47,12 @@ int main(void)
     assert(sv_uvc_command(&link,11,0,0,0,0,&reply)==-EPROTO);
     bad_magic=0;
     assert(sv_uvc_command(&link,10,0,0,0,0,&reply)==0 && !link.leased);
+    assert(sv_uvc_command(&link,8,0,0,0,0,&reply)==0 && link.leased);
+    assert(sv_uvc_command(&link,SV_UVC_OP_TURN_BACK,0,0,0,0,&reply)==0 && !link.leased);
+    assert(sent[4]==12 && reply.status==0);
+    for(unsigned i=20;i<64;i++) assert(sent[i]==0);
+    count=calls;
+    assert(sv_uvc_command(&link,SV_UVC_OP_TURN_BACK+1,0,0,0,0,&reply)==-EINVAL && calls==count);
     link.request=UINT32_MAX;count=calls;
     assert(sv_uvc_command(&link,11,0,0,0,0,&reply)==-EINVAL && calls==count);
     return 0;

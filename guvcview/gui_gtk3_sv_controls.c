@@ -16,6 +16,8 @@ typedef struct {
     gint64 heartbeat;
     char message[240];
     GtkWidget* label;
+    GtkWidget* turn_back_button;
+    gboolean turn_back_supported;
     GtkWidget* speed_scale;
     GtkWidget* window;
     guint timer;
@@ -24,6 +26,8 @@ typedef struct {
 static void describe(panel* p,int status,const sv_uvc_reply* reply)
 {
     g_mutex_lock(&p->mutex);
+    if(status) p->turn_back_supported=FALSE;
+    else p->turn_back_supported=(reply->flags & SV_UVC_CAP_TURN_BACK)!=0;
     if(status) g_snprintf(p->message,sizeof(p->message),"USB error %d (%s); result unknown; no automatic retry",status,g_strerror(-status));
     else g_snprintf(p->message,sizeof(p->message),
         "Accepted: %d; request ID: %llu\nLast completed: %llu, result: %d\nInitialized: %s; motors: %s; busy: %s; link fault: %s; stop unconfirmed: %s",
@@ -106,16 +110,18 @@ static gboolean update(gpointer data)
     v4l2_dev_t* current=get_v4l2_device_handler();
     const char* current_path=current?v4l2core_get_videodevice(current):NULL;
     if(p->path && (!current_path || strcmp(p->path,current_path))) {
-        p->disconnect=TRUE;p->connect=FALSE;p->pending=FALSE;p->yaw=p->pitch=p->roll=0;
+        p->disconnect=TRUE;p->connect=FALSE;p->pending=FALSE;p->turn_back_supported=FALSE;p->yaw=p->pitch=p->roll=0;
         g_free(p->path);p->path=NULL;
         g_strlcpy(p->message,"Camera changed; select Connect again",sizeof(p->message));
         g_cond_signal(&p->changed);
     }
     p->heartbeat=g_get_monotonic_time();
     p->speed=gtk_range_get_value(GTK_RANGE(p->speed_scale));
+    gboolean turn_back_supported=p->turn_back_supported;
     char message[240]; g_strlcpy(message,p->message,sizeof(message));
     g_mutex_unlock(&p->mutex);
     gtk_label_set_text(GTK_LABEL(p->label),message);
+    gtk_widget_set_sensitive(p->turn_back_button,turn_back_supported);
     return G_SOURCE_CONTINUE;
 }
 static void clicked(GtkButton* button,gpointer data)
@@ -166,17 +172,21 @@ GtkWidget* gui_sv_controls_new(GtkWidget* window)
     gtk_box_pack_start(GTK_BOX(box),note,FALSE,FALSE,0);
     GtkWidget* grid=gtk_grid_new();gtk_grid_set_column_spacing(GTK_GRID(grid),8);gtk_grid_set_row_spacing(GTK_GRID(grid),8);
     gtk_box_pack_start(GTK_BOX(box),grid,FALSE,FALSE,0);
-    const char* names[]={"Connect","Initialize","Release","Motors ON","Motors OFF","Recenter","STOP","Refresh"};
-    const unsigned ops[]={100,1,2,3,4,5,6,7};
+    const char* names[]={"Connect","Initialize","Release","Motors ON","Motors OFF","Recenter","STOP","Refresh","回头 / Turn Back"};
+    const unsigned ops[]={100,1,2,3,4,5,6,7,SV_UVC_OP_TURN_BACK};
     for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
         GtkWidget* b=gtk_button_new_with_label(names[i]);g_object_set_data(G_OBJECT(b),"sv-op",GUINT_TO_POINTER(ops[i]));
         g_signal_connect(b,"clicked",G_CALLBACK(clicked),p);gtk_grid_attach(GTK_GRID(grid),b,i%4,i/4,1,1);
+        if(ops[i]==SV_UVC_OP_TURN_BACK) {
+            p->turn_back_button=b;gtk_widget_set_sensitive(b,FALSE);
+            gtk_widget_set_tooltip_text(b,"Switch front/back heading; requires initialized gimbal and enabled motors. Reply confirms command, not mechanical completion.");
+        }
     }
     const char* directions[]={"Yaw -","Yaw +","Pitch +","Pitch -","Roll -","Roll +"};
     for(unsigned i=0;i<G_N_ELEMENTS(directions);i++) {
         GtkWidget* b=gtk_button_new_with_label(directions[i]);g_object_set_data(G_OBJECT(b),"sv-direction",GINT_TO_POINTER(i+1));
         g_signal_connect(b,"pressed",G_CALLBACK(pressed),p);g_signal_connect(b,"released",G_CALLBACK(released),p);
-        gtk_grid_attach(GTK_GRID(grid),b,i%3,2+i/3,1,1);
+        gtk_grid_attach(GTK_GRID(grid),b,i%3,3+i/3,1,1);
     }
     gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Movement speed (100–1000)"),FALSE,FALSE,0);
     p->speed_scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,100,1000,50);gtk_range_set_value(GTK_RANGE(p->speed_scale),300);
