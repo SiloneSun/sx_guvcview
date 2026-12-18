@@ -1,3 +1,4 @@
+#include "gui_gtk3_sv_controls.h"
 /******************************************************************************#
 #           guvcview              http://guvcview.sourceforge.net              #
 #                                                                              #
@@ -826,6 +827,7 @@ int gui_attach_gtk3(int width, int height) {
   gtk_grid_attach(GTK_GRID(tab_1), tab_1_label, 1, 0, 1, 1);
 
   gtk_notebook_append_page(GTK_NOTEBOOK(tab_box), scroll_1, tab_1);
+  gtk_notebook_append_page(GTK_NOTEBOOK(tab_box), gui_sv_controls_new(main_window), gtk_label_new("SV Controls"));
 
   // 在这里添加一个新的标签页，用来显示实时的帧率、码率、分辨率等信息
     /*-------------------------- Stream Info Tab -----------------------------*/

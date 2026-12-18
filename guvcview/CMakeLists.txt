@@ -29,6 +29,8 @@ if(USE_GTK3)
     target_link_libraries(guvcview ${GTK3_LIBRARIES})
     add_definitions(${GTK3_CFLAGS} ${GTK3_CFLAGS_OTHER})
     target_sources(guvcview PRIVATE
+      sv_uvc_control.c
+      gui_gtk3_sv_controls.c
       gui_gtk3_audioctrls.c
       gui_gtk3.c
       gui_gtk3_callbacks.c
