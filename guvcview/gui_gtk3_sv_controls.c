@@ -16,6 +16,13 @@ typedef struct {
     gint64 heartbeat;
     char message[240];
     GtkWidget* label;
+    GtkWidget* board_start_button;
+    GtkWidget* board_stop_button;
+    GtkWidget* board_label;
+    gboolean board_supported, board_active, h264_streaming;
+    char board_message[320];
+    uint64_t board_request;
+    int board_result;
     GtkWidget* turn_back_button;
     gboolean turn_back_supported;
     GtkWidget* speed_scale;
@@ -26,6 +33,24 @@ typedef struct {
 static void describe(panel* p,int status,const sv_uvc_reply* reply)
 {
     g_mutex_lock(&p->mutex);
+    p->board_supported=!status && (reply->flags & SV_UVC_CAP_BOARD_RECORDING)!=0;
+    p->board_active=!status && (reply->flags & SV_UVC_BOARD_ACTIVE)!=0;
+    p->h264_streaming=!status && (reply->flags & SV_UVC_H264_STREAMING)!=0;
+    if(!status && reply->op>=SV_UVC_OP_BOARD_START) {
+        if(reply->op!=SV_UVC_OP_BOARD_STATUS) {
+            p->board_request=reply->id;
+            p->board_result=reply->status ? reply->status : -5; /* accepted; completion is separate */
+        }
+        if(reply->completed && reply->completed==p->board_request) p->board_result=reply->completed_status;
+    }
+    static const char* states[]={"Idle","Waiting for H.264 keyframe","Recording","Closing MP4","Completed","Failed"};
+    const char* state=reply->recording_state<G_N_ELEMENTS(states)?states[reply->recording_state]:"Unknown";
+    if(status) g_snprintf(p->board_message,sizeof(p->board_message),"Board recording: USB unavailable; state unknown. No automatic retry.");
+    else g_snprintf(p->board_message,sizeof(p->board_message),
+        "Board recording: %s; file error: %d\nVideo frames: %u; AAC frames: %u\nBoard request: %llu; result: %d (-5 = awaiting completion)",
+        p->board_supported?state:"Unsupported by this firmware",reply->recording_error,reply->video_frames,reply->audio_frames,
+        (unsigned long long)p->board_request,p->board_result);
+    if(!status && reply->op>=SV_UVC_OP_BOARD_START) { g_mutex_unlock(&p->mutex); return; }
     if(status) p->turn_back_supported=FALSE;
     else p->turn_back_supported=(reply->flags & SV_UVC_CAP_TURN_BACK)!=0;
     if(status) g_snprintf(p->message,sizeof(p->message),"USB error %d (%s); result unknown; no automatic retry",status,g_strerror(-status));
@@ -40,7 +65,8 @@ static gpointer worker(gpointer data)
 {
     panel* p=data;
     sv_uvc_link link={.fd=-1};
-    gint64 last_status=0;
+    gint64 last_status=0, last_board_status=0;
+    gboolean board_capable=FALSE;
     for(;;) {
         g_mutex_lock(&p->mutex);
         g_cond_wait_until(&p->changed,&p->mutex,g_get_monotonic_time()+100000);
@@ -58,6 +84,8 @@ static gpointer worker(gpointer data)
         if(connect) {
             status=sv_uvc_connect(&link,path,bus,device);
             if(!status) status=sv_uvc_command(&link,11,0,0,0,0,&reply);
+            board_capable=!status && (reply.flags & SV_UVC_CAP_BOARD_RECORDING);
+            g_mutex_lock(&p->mutex); p->board_request=0; p->board_result=0; g_mutex_unlock(&p->mutex);
             describe(p,status,&reply); g_free(path);
             continue;
         }
@@ -87,6 +115,10 @@ static gpointer worker(gpointer data)
             status=sv_uvc_command(&link,11,0,0,0,0,&reply);
             describe(p,status,&reply);last_status=g_get_monotonic_time();
         }
+        if(!status && board_capable && g_get_monotonic_time()-last_board_status>=500000) {
+            status=sv_uvc_command(&link,SV_UVC_OP_BOARD_STATUS,0,0,0,0,&reply);
+            describe(p,status,&reply); last_board_status=g_get_monotonic_time();
+        }
         if(status) sv_uvc_close(&link); // Do not keep renewing movement after unknown execution.
     }
     sv_uvc_close(&link);
@@ -110,7 +142,7 @@ static gboolean update(gpointer data)
     v4l2_dev_t* current=get_v4l2_device_handler();
     const char* current_path=current?v4l2core_get_videodevice(current):NULL;
     if(p->path && (!current_path || strcmp(p->path,current_path))) {
-        p->disconnect=TRUE;p->connect=FALSE;p->pending=FALSE;p->turn_back_supported=FALSE;p->yaw=p->pitch=p->roll=0;
+        p->disconnect=TRUE;p->connect=FALSE;p->pending=FALSE;p->turn_back_supported=FALSE;p->board_supported=FALSE;p->yaw=p->pitch=p->roll=0;
         g_free(p->path);p->path=NULL;
         g_strlcpy(p->message,"Camera changed; select Connect again",sizeof(p->message));
         g_cond_signal(&p->changed);
@@ -118,10 +150,16 @@ static gboolean update(gpointer data)
     p->heartbeat=g_get_monotonic_time();
     p->speed=gtk_range_get_value(GTK_RANGE(p->speed_scale));
     gboolean turn_back_supported=p->turn_back_supported;
+    gboolean can_start=p->board_supported && p->h264_streaming && !p->board_active;
+    gboolean can_stop=p->board_supported; /* failed sessions may still need explicit cleanup */
+    char board_message[320]; g_strlcpy(board_message,p->board_message,sizeof(board_message));
     char message[240]; g_strlcpy(message,p->message,sizeof(message));
     g_mutex_unlock(&p->mutex);
     gtk_label_set_text(GTK_LABEL(p->label),message);
     gtk_widget_set_sensitive(p->turn_back_button,turn_back_supported);
+    gtk_widget_set_sensitive(p->board_start_button,can_start);
+    gtk_widget_set_sensitive(p->board_stop_button,can_stop);
+    gtk_label_set_text(GTK_LABEL(p->board_label),board_message);
     return G_SOURCE_CONTINUE;
 }
 static void clicked(GtkButton* button,gpointer data)
@@ -191,6 +229,22 @@ GtkWidget* gui_sv_controls_new(GtkWidget* window)
     gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Movement speed (100–1000)"),FALSE,FALSE,0);
     p->speed_scale=gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,100,1000,50);gtk_range_set_value(GTK_RANGE(p->speed_scale),300);
     gtk_box_pack_start(GTK_BOX(box),p->speed_scale,FALSE,FALSE,0);
+    GtkWidget* board_box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    p->board_start_button=gtk_button_new_with_label("板端开始录像 / Board Record");
+    p->board_stop_button=gtk_button_new_with_label("板端停止录像 / Board Stop");
+    g_object_set_data(G_OBJECT(p->board_start_button),"sv-op",GUINT_TO_POINTER(SV_UVC_OP_BOARD_START));
+    g_object_set_data(G_OBJECT(p->board_stop_button),"sv-op",GUINT_TO_POINTER(SV_UVC_OP_BOARD_STOP));
+    g_signal_connect(p->board_start_button,"clicked",G_CALLBACK(clicked),p);
+    g_signal_connect(p->board_stop_button,"clicked",G_CALLBACK(clicked),p);
+    gtk_widget_set_sensitive(p->board_start_button,FALSE); gtk_widget_set_sensitive(p->board_stop_button,FALSE);
+    gtk_box_pack_start(GTK_BOX(board_box),p->board_start_button,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(board_box),p->board_stop_button,FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Board MP4: H.264 UVC only; stops when PC video streaming stops.\nFiles are saved on the board, separately from guvcview PC recordings."),FALSE,FALSE,0);
+    gtk_box_pack_start(GTK_BOX(box),board_box,FALSE,FALSE,0);
+    p->board_label=gtk_label_new("Board recording: not connected");
+    gtk_label_set_line_wrap(GTK_LABEL(p->board_label),TRUE);
+    gtk_box_pack_start(GTK_BOX(box),p->board_label,FALSE,FALSE,0);
+    g_strlcpy(p->board_message,"Board recording: not connected",sizeof(p->board_message));
     p->label=gtk_label_new("Not connected");gtk_label_set_line_wrap(GTK_LABEL(p->label),TRUE);gtk_box_pack_start(GTK_BOX(box),p->label,FALSE,FALSE,0);
     g_strlcpy(p->message,"Not connected",sizeof(p->message));
     p->worker=g_thread_new("sv-uvc-controls",worker,p);

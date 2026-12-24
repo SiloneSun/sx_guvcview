@@ -1,6 +1,6 @@
 # SV UVC controls
 
-Updated: 2026-12-18. This host module is independent of sv_hal sources and its cross compiler.
+Updated: 2026-12-24. This host module is independent of sv_hal sources and its cross compiler.
 
 ## Run
 
@@ -27,7 +27,7 @@ Customer GUID bytes: `6a d1 49 2c b8 32 85 44 3e a8 64 3a 15 23 62 f2`. Discover
 
 Request: magic `SVC1` at 0, opcode at 4, reserved zero at 5–7, session uint64 at 8, increasing nonzero request uint32 at 16, signed yaw/pitch/roll int16 at 20/22/24 and speed uint16 at 26 for input only. Axes range -1000..1000, speed 0..1000. Remaining bytes zero.
 
-Reply: same magic/op/session/request; signed acceptance status at 20, asynchronous command uint64 at 24, latest completed uint64 at 32, signed completion status at 40, flags uint32 at 44, remaining bytes zero. Flags: supported, initialized, motors enabled, busy, link fault, stop unconfirmed, motors known (bits 0–6); bit 7 advertises Turn Back support.
+Reply: same magic/op/session/request; signed acceptance status at 20, asynchronous command uint64 at 24, latest completed uint64 at 32, signed completion status at 40, flags uint32 at 44; new recording fields at 48–63 (zero on older firmware). Flags: supported, initialized, motors enabled, busy, link fault, stop unconfirmed, motors known (bits 0–6); bit 7 advertises Turn Back support.
 
 Opcodes: 0 hello, 1 initialize, 2 release, 3 enable, 4 disable, 5 recenter, 6 stop, 7 refresh, 8 acquire, 9 input, 10 relinquish, 11 cached status, 12 turn back. Hello uses session 0 and returns a new nonzero session. The device keeps the App lease token private. Repeated identical latest requests return cached results without renewing input; older/conflicting IDs are rejected. Session isolation is not authentication.
 
@@ -69,3 +69,25 @@ Changed host files:
 - SV_UVC_CONTROLS.md
 
 Local host build/install and mock transport test passed. Device test sources cover lease revocation, unsupported capability, opcode dispatch/replay, actual serial command parameter, pre-command zero velocity and timeout cleanup; per user rules these device tests were not compiled or executed. Physical turning remains unverified.
+
+
+## Board MP4 recording (2026-12-24)
+
+This is separate from guvcview's existing PC recording. Enable device UVC and UAC at build time, configure `sv_hal_uvc_configfs.sh uvc-uac`, start H.264 video in guvcview, then select **SV Controls → Connect → Board Record**. Gimbal initialization is not required for recording. Use **Board Stop** and wait for Completed; stopping PC video also closes the board recording. MJPEG is unsupported. Files default to `/sdcard/sv_uvc_*.mp4` on the board; the board process can override its directory using `SV_HAL_RECORDING_DIR`. No arbitrary path is accepted over USB.
+
+The board writes data to `.mp4.part` while recording, reserving an empty final path against overwrite. Successful drain/close renames the data file to `.mp4`; failure removes the empty reservation and keeps `.part`. A 1.5GiB file limit currently fails the session rather than splitting. State values are 0 Idle, 1 Waiting for IDR, 2 Recording, 3 Closing, 4 Completed, 5 Failed. Accepted means queued; it does not mean a valid file has been completed.
+
+Protocol additions keep existing opcodes and 64-byte selector unchanged:
+
+| Field | Meaning |
+| --- | --- |
+| Opcode 13 / 14 / 15 | Board start / stop / cached status |
+| Reply flags bit 8 / 9 / 10 | Board recording supported / active / UVC H.264 running |
+| Reply uint32 at 48 | Recording state |
+| Reply int32 at 52 | File/session error |
+| Reply uint32 at 56 / 60 | Video / AAC frames, saturated at UINT32_MAX |
+| Reply id/completed/result for op 13–15 | Camera queue namespace, independent of gimbal IDs |
+
+Status opcode 15 reports the latest start/stop result without resubmitting it. Identical latest SET requests remain deduplicated; the host never retries a possibly executed start/stop after an ioctl error. Firmware without capability bit 8 does not receive opcode 15 polling. Closing the SV Controls panel does not itself request Board Stop; stopping UVC video does.
+
+Host native build/install and mocked ioctl transport are checked locally. Device AAC encoding, MP4 readability, sync, USB stop/disconnect timing and slow/full storage still require Docker compilation and board verification. Existing PC MKV audio verification does not validate this new board MP4 path.

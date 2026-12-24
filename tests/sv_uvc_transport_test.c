@@ -22,6 +22,11 @@ int __wrap_ioctl(int fd,unsigned long request,...)
         assert(q->query==UVC_GET_CUR);gets++;memcpy(q->data,sent,64);
         memset(q->data+20,0,44);
         if(!sent[4]) q->data[8]=9;
+        if(sent[4]>=SV_UVC_OP_BOARD_START) {
+            q->data[44]=0; q->data[45]=7; /* support, active, H264 */
+            q->data[48]=2; q->data[52]=0xf7; q->data[53]=q->data[54]=q->data[55]=0xff;
+            q->data[56]=42; q->data[60]=7;
+        }
         if(wrong_id) q->data[16]++;
         if(wrong_session) q->data[8]++;
         if(bad_magic) q->data[0]=0;
@@ -52,7 +57,17 @@ int main(void)
     assert(sent[4]==12 && reply.status==0);
     for(unsigned i=20;i<64;i++) assert(sent[i]==0);
     count=calls;
-    assert(sv_uvc_command(&link,SV_UVC_OP_TURN_BACK+1,0,0,0,0,&reply)==-EINVAL && calls==count);
+    assert(sv_uvc_command(&link,SV_UVC_OP_BOARD_STATUS+1,0,0,0,0,&reply)==-EINVAL && calls==count);
+    assert(sv_uvc_command(&link,SV_UVC_OP_BOARD_START,0,0,0,0,&reply)==0);
+    assert(reply.op==13 && reply.recording_state==2 && reply.recording_error==-9);
+    assert(reply.flags & SV_UVC_CAP_BOARD_RECORDING);
+    assert(reply.video_frames==42 && reply.audio_frames==7);
+    assert(sv_uvc_command(&link,SV_UVC_OP_BOARD_STOP,0,0,0,0,&reply)==0);
+    assert(sv_uvc_command(&link,SV_UVC_OP_BOARD_STATUS,0,0,0,0,&reply)==0);
+    for(unsigned i=20;i<64;i++) assert(sent[i]==0);
+    count=calls; fail_set=1;
+    assert(sv_uvc_command(&link,SV_UVC_OP_BOARD_START,0,0,0,0,&reply)==-EIO && calls==count+1);
+    fail_set=0;
     link.request=UINT32_MAX;count=calls;
     assert(sv_uvc_command(&link,11,0,0,0,0,&reply)==-EINVAL && calls==count);
     return 0;
